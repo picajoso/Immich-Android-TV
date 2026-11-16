@@ -128,6 +128,9 @@ open class GridFragment(val hideProgressBar: Boolean = false) : BrandedSupportFr
     /** Called once the grid view exists, before the first adapter bind. */
     protected open fun onGridViewCreated(gridView: VerticalGridView) {}
 
+    protected val gridView: VerticalGridView?
+        get() = mGridViewHolder?.gridView
+
     private fun showOrHideTitle() {
         if (hideBrandedTitle) {
             showTitle(false)

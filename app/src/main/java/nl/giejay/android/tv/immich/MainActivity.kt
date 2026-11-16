@@ -101,6 +101,10 @@ class MainActivity : FragmentActivity() {
             return true // Consumir el evento
         }
 
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP && event?.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            keyEventsModel.postUpEvent()
+        }
+
         keyEventsModel.postKeyEvent(event)
         return super.onKeyDown(keyCode, event)
     }

@@ -24,6 +24,12 @@ photos and videos backup solution. It lets you browse and view what you uploaded
 - **Translations**: it follows the language of Android TV (English and Spanish for now).
 - **Move to Trash** with the remote's red button (`KEYCODE_PROG_RED`, 183); map it first with an app
   like Key Mapper.
+- **Jump from Random to Timeline**: when viewing a photo from *Random*, pressing `↑` (`DPAD_UP`)
+  jumps straight to that photo's chronological month grid in *Timeline* with focus on the exact photo.
+- **Optional Send to WhatsApp (via [GOWA](https://github.com/aldinokemal/go-whatsapp-web-multidevice))**:
+  when configured in `local.properties`, the viewer info panel (`↓`) includes a *Send to WhatsApp*
+  button that opens a TV recipient picker supporting *Me*, pinned contacts/groups (long-press OK to
+  pin/unpin), recent chats, and full group/contact lists.
 - Screensaver, slideshow, sign in by API key or by phone, and a demo mode.
 
 Developer notes are in [CLAUDE.md](CLAUDE.md) and `docs/redesign/`.
@@ -57,6 +63,9 @@ Sample photos only. Left: Apple style. Right: Google TV style.
 2. copy `app/strings_other.xml.example` to `app/src/main/res/values/strings_other.xml` (git-ignored) and
    fill in the address and API key of your demo server. Release signing is read from
    `local.properties` (see `app/build.gradle`); without it the debug key is used.
+   To enable the optional WhatsApp sharing button via a self-hosted GOWA instance, also add
+   `gowa.url`, `gowa.phone` (and optionally `gowa.user`, `gowa.password`, `gowa.deviceId`) to
+   `local.properties`.
 3. Build apk with `./gradlew assembleRelease`
 
 ## Contributing

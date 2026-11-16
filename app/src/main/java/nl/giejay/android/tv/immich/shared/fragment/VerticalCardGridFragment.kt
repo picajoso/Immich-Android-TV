@@ -73,17 +73,17 @@ abstract class VerticalCardGridFragment<ITEM> : GridFragment() {
     private var mBackgroundManager: BackgroundManager? = null
 
     protected lateinit var apiClient: ApiClient
-    private lateinit var keyEvents: KeyEventsViewModel
+    protected lateinit var keyEvents: KeyEventsViewModel
     private val ZOOM_FACTOR = FocusHighlight.ZOOM_FACTOR_SMALL
     protected val ioScope = CoroutineScope(Job() + Dispatchers.IO)
     private val mainScope = CoroutineScope(Job() + Dispatchers.Main)
-    private val assetsStillToRender: MutableList<ITEM> = mutableListOf()
+    protected val assetsStillToRender: MutableList<ITEM> = mutableListOf()
     protected var currentPage: Int = startPage
     protected var allPagesLoaded: Boolean = false
     private var currentLoadingJob: Job? = null
     protected val selectionMode: Boolean
         get() = arguments?.getBoolean("selectionMode", false) ?: false
-    private var currentSelectedIndex: Int = 0
+    protected var currentSelectedIndex: Int = 0
 
     /**
      * Photo grids (Photos, Random, Recent, Favorites...) opt in to the redesigned layout: header with
@@ -368,7 +368,18 @@ abstract class VerticalCardGridFragment<ITEM> : GridFragment() {
         this.menuShown = menuShown
         if (!usePhotoTiles) return
         photoGridLayout?.menuShown = menuShown && menuPushesContent
-        view?.let { layoutPhotoHeader(it) }
+        view?.let { root ->
+            layoutPhotoHeader(root)
+            root.findViewById<View>(R.id.grid_action_main)?.isFocusable = false
+            root.findViewById<View>(R.id.grid_action_alt)?.isFocusable = false
+            if (!menuShown) {
+                photoGridView?.post {
+                    if (isAdded && !this.menuShown) {
+                        photoGridView?.requestFocus()
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -506,29 +517,34 @@ abstract class VerticalCardGridFragment<ITEM> : GridFragment() {
             UiStyleProvider.applyBody(infoView, tokens, 13f, tokens.dim)
         }
         extra.visibility = View.VISIBLE
-        button.setOnClickListener { onClick() }
-        // The first focusable view of the page gets the focus when the page is entered, which would
-        // be this button. Make it reachable (UP from the first row) only once the grid had the focus.
         button.isFocusable = false
-        val listener = object : android.view.ViewTreeObserver.OnGlobalFocusChangeListener {
-            override fun onGlobalFocusChanged(oldFocus: View?, newFocus: View?) {
-                val grid = photoGridView ?: return
-                if (newFocus != null && newFocus !== button && grid.hasFocus()) {
-                    button.isFocusable = true
-                    // UP from the first row reaches the header action
-                    grid.setOnKeyInterceptListener { event ->
-                        if (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP && event.action == android.view.KeyEvent.ACTION_DOWN &&
-                            grid.selectedPosition in 0 until currentColumns && button.visibility == View.VISIBLE
-                        ) {
-                            button.requestFocus()
-                            true
-                        } else false
-                    }
-                    root.viewTreeObserver.removeOnGlobalFocusChangeListener(this)
-                }
-            }
+        button.setOnClickListener {
+            onClick()
+            button.isFocusable = false
+            photoGridView?.requestFocus()
         }
-        root.viewTreeObserver.addOnGlobalFocusChangeListener(listener)
+        button.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) button.isFocusable = false
+        }
+        button.setOnKeyListener { _, keyCode, event ->
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                button.isFocusable = false
+                photoGridView?.requestFocus()
+                true
+            } else false
+        }
+        // Only become focusable when pressing UP from the first row of the photo grid,
+        // so entering the page from the sidebar always focuses the first photo.
+        photoGridView?.setOnKeyInterceptListener { event ->
+            val grid = photoGridView ?: return@setOnKeyInterceptListener false
+            if (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP && event.action == android.view.KeyEvent.ACTION_DOWN &&
+                grid.selectedPosition in 0 until currentColumns && button.visibility == View.VISIBLE
+            ) {
+                button.isFocusable = true
+                button.requestFocus()
+                true
+            } else false
+        }
     }
 
     private var photoGridView: VerticalGridView? = null
@@ -575,28 +591,27 @@ abstract class VerticalCardGridFragment<ITEM> : GridFragment() {
         root.findViewById<TextView>(R.id.grid_info)?.visibility = View.GONE
         b.visibility = View.VISIBLE
         extra.visibility = View.VISIBLE
-        // the tabs are reachable like any header action: not before the grid had the focus
         a.isFocusable = false
         b.isFocusable = false
-        val listener = object : android.view.ViewTreeObserver.OnGlobalFocusChangeListener {
-            override fun onGlobalFocusChanged(oldFocus: View?, newFocus: View?) {
-                val grid = photoGridView ?: return
-                if (newFocus != null && newFocus !== a && newFocus !== b && grid.hasFocus()) {
-                    a.isFocusable = true
-                    b.isFocusable = true
-                    grid.setOnKeyInterceptListener { event ->
-                        if (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP && event.action == android.view.KeyEvent.ACTION_DOWN &&
-                            grid.selectedPosition in 0 until currentColumns
-                        ) {
-                            a.requestFocus()
-                            true
-                        } else false
-                    }
-                    root.viewTreeObserver.removeOnGlobalFocusChangeListener(this)
-                }
+        val focusListener = View.OnFocusChangeListener { _, _ ->
+            if (!a.hasFocus() && !b.hasFocus()) {
+                a.isFocusable = false
+                b.isFocusable = false
             }
         }
-        root.viewTreeObserver.addOnGlobalFocusChangeListener(listener)
+        a.onFocusChangeListener = focusListener
+        b.onFocusChangeListener = focusListener
+        photoGridView?.setOnKeyInterceptListener { event ->
+            val grid = photoGridView ?: return@setOnKeyInterceptListener false
+            if (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP && event.action == android.view.KeyEvent.ACTION_DOWN &&
+                grid.selectedPosition in 0 until currentColumns
+            ) {
+                a.isFocusable = true
+                b.isFocusable = true
+                a.requestFocus()
+                true
+            } else false
+        }
     }
 
     /** True while the date pill has no text yet. */
@@ -673,10 +688,18 @@ abstract class VerticalCardGridFragment<ITEM> : GridFragment() {
     }
 
     protected open fun setData(assets: List<ITEM>) {
+        val wasEmpty = adapter.size() == 0
         val sortedItems = sortItems(assets.filter { !this@VerticalCardGridFragment.assets.contains(it) })
         this@VerticalCardGridFragment.assets += sortedItems
         assetsStillToRender.addAll(sortedItems)
         addAssetsPaginated()
+        if (wasEmpty && adapter.size() > 0 && usePhotoTiles && !menuShown) {
+            photoGridView?.post {
+                if (isAdded && !menuShown && photoGridView?.hasFocus() != true) {
+                    photoGridView?.requestFocus()
+                }
+            }
+        }
     }
 
     protected open suspend fun loadData(): Either<String, List<ITEM>> {

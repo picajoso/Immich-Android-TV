@@ -1,8 +1,17 @@
 package nl.giejay.android.tv.immich.slider
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.os.bundleOf
 import androidx.fragment.app.setFragmentResult
@@ -23,8 +32,11 @@ import nl.giejay.android.tv.immich.shared.prefs.DEBUG_MODE
 import nl.giejay.android.tv.immich.shared.prefs.DISABLE_SSL_VERIFICATION
 import nl.giejay.android.tv.immich.shared.prefs.HOST_NAME
 import nl.giejay.android.tv.immich.shared.prefs.PreferenceManager
+import nl.giejay.android.tv.immich.shared.util.WhatsAppRecipient
+import nl.giejay.android.tv.immich.shared.util.WhatsAppSender
 import nl.giejay.android.tv.immich.shared.viewmodel.KeyEventsViewModel
 import nl.giejay.mediaslider.config.MediaSliderConfiguration
+import nl.giejay.mediaslider.model.SliderItem
 import nl.giejay.mediaslider.view.MediaSliderFragment
 import nl.giejay.mediaslider.view.MediaSliderView
 import nl.giejay.android.tv.immich.ui.UiStyleProvider
@@ -33,13 +45,29 @@ import timber.log.Timber
 
 class ImmichMediaSlider : MediaSliderFragment() {
 
+    companion object {
+        var pendingOpenedFromRandom: Boolean = false
+    }
+
     private lateinit var apiClient: ApiClient
     private lateinit var config: MediaSliderConfiguration
     private lateinit var keyEvents: KeyEventsViewModel
+    private var openedFromRandom: Boolean = false
 
     @SuppressLint("UnsafeOptInUsageError")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+
+        openedFromRandom = arguments?.let {
+            if (it.containsKey("openedFromRandom")) {
+                it.getBoolean("openedFromRandom")
+            } else {
+                val fromRandom = pendingOpenedFromRandom
+                pendingOpenedFromRandom = false
+                it.putBoolean("openedFromRandom", fromRandom)
+                fromRandom
+            }
+        } ?: false
 
         this.onAssetFavoriteChanged = { itemHolder, isFavorite ->
             if (view is MediaSliderView) {
@@ -68,13 +96,19 @@ class ImmichMediaSlider : MediaSliderFragment() {
         setupApiClient()
 
         // Listen for delete button (PROG_RED) normal press events
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                keyEvents.deleteEventTrigger.collect { deleteTrigger ->
-                    // Move current item to trash directly when delete button is pressed
-                    if (deleteTrigger > 0) {
-                        deleteCurrentItem()
-                    }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                keyEvents.deleteEventTrigger.collect {
+                    deleteCurrentItem()
+                }
+            }
+        }
+
+        // Listen for DPAD_UP in Random viewer to jump to the photo's chronological month matrix
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                keyEvents.upEventTrigger.collect {
+                    openCurrentAssetDateMatrix()
                 }
             }
         }
@@ -88,15 +122,37 @@ class ImmichMediaSlider : MediaSliderFragment() {
         if (view is MediaSliderView) {
             view.enableViewerOverlay(UiStyleProvider.viewerStyle())
             view.onToggleFavoriteRequested = { toggleFavoriteCurrentItem(view) }
+            if (nl.giejay.android.tv.immich.shared.util.WhatsAppSender.isConfigured()) {
+                view.onSendWhatsAppRequested = { sendCurrentItemToWhatsApp(view) }
+            }
         }
 
         loadMediaSliderView(config)
+
+        val savedIndex = arguments?.getInt("savedSliderIndex", -1) ?: -1
+        if (savedIndex in config.items.indices && view is MediaSliderView) {
+            view.setCurrentIndex(savedIndex)
+        }
 
         setupKeyInterceptor(view)
     }
 
     override fun onResume() {
         super.onResume()
+
+        if (FavoriteCache.deletedIds.isNotEmpty()) {
+            val filtered = config.items.filter { holder -> holder.ids().none { it in FavoriteCache.deletedIds } }
+            if (filtered.size != config.items.size) {
+                config.items = filtered
+                if (config.items.isEmpty()) {
+                    findNavController().popBackStack()
+                    return
+                }
+                (view as? MediaSliderView)?.post {
+                    (view as? MediaSliderView)?.setItems(config.items)
+                }
+            }
+        }
         
         // Aplicar cache global a los items del slider
         Timber.d("VISOR: onResume - Aplicando cache a ${config.items.size} items")
@@ -149,6 +205,42 @@ class ImmichMediaSlider : MediaSliderFragment() {
         }
     }
 
+    private fun openCurrentAssetDateMatrix() {
+        if (!openedFromRandom) return
+        val sliderView = view as? MediaSliderView ?: return
+        if (sliderView.isControllerVisible()) return
+        val currentPosition = sliderView.getCurrentIndex()
+        if (currentPosition !in config.items.indices) return
+
+        val currentHolder = config.items[currentPosition]
+        val assetId = currentHolder.ids().firstOrNull() ?: return
+        val details = currentHolder.mainItem.details
+        val dateMillis = details?.dateMillis
+        if (dateMillis == null) {
+            Toast.makeText(requireContext(), "Fecha no disponible", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        arguments?.putInt("savedSliderIndex", currentPosition)
+
+        val tz = details.timeZoneId?.takeIf { it.isNotBlank() && java.util.TimeZone.getAvailableIDs().contains(it) }
+            ?.let { java.util.TimeZone.getTimeZone(it) }
+            ?: java.util.TimeZone.getTimeZone("UTC")
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = dateMillis }
+        val year = cal.get(java.util.Calendar.YEAR)
+        val month = cal.get(java.util.Calendar.MONTH) + 1
+        val timeBucket = "%04d-%02d-01T00:00:00.000Z".format(java.util.Locale.US, year, month)
+
+        Timber.d("VISOR: Jumping to date matrix for asset $assetId -> bucket $timeBucket")
+        findNavController().navigate(
+            nl.giejay.android.tv.immich.R.id.photoGridFragment,
+            bundleOf(
+                "timeBucket" to timeBucket,
+                "focusAssetId" to assetId
+            )
+        )
+    }
+
     private fun toggleFavoriteCurrentItem(view: MediaSliderView) {
         val currentPosition = view.getCurrentIndex()
         
@@ -159,6 +251,256 @@ class ImmichMediaSlider : MediaSliderFragment() {
             if (assetId != null) {
                 val item = currentItemHolder.mainItem 
                 performToggleFavorite(assetId, item, view)
+            }
+        }
+    }
+
+    private enum class RecipientBrowseMode { CHATS, GROUPS, CONTACTS }
+
+    private sealed class PickerRow(val label: String) {
+        class Recipient(val recipient: WhatsAppRecipient, val isSelf: Boolean, label: String) : PickerRow(label)
+        class Action(val targetMode: RecipientBrowseMode, label: String) : PickerRow(label)
+    }
+
+    private fun sendCurrentItemToWhatsApp(view: MediaSliderView) {
+        val currentPosition = view.getCurrentIndex()
+        if (currentPosition !in config.items.indices) return
+        val currentItemHolder = config.items[currentPosition]
+        val assetId = currentItemHolder.ids().firstOrNull() ?: return
+        val item = currentItemHolder.mainItem
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val chatsResult = try {
+                WhatsAppSender.fetchChats(50)
+            } catch (e: Exception) {
+                arrow.core.Either.Left(e.message ?: "Error de red")
+            }
+            withContext(Dispatchers.Main) {
+                if (!isAdded) return@withContext
+                val initialList = chatsResult.fold(
+                    { error ->
+                        Timber.w("WhatsApp fetchChats failed: $error")
+                        Toast.makeText(requireContext(), "No se pudieron cargar chats recientes ($error)", Toast.LENGTH_SHORT).show()
+                        emptyList()
+                    },
+                    { it }
+                )
+                showWhatsAppRecipientPicker(assetId, item, initialList)
+            }
+        }
+    }
+
+    private fun buildWhatsAppPickerRows(
+        remoteRecipients: List<WhatsAppRecipient>,
+        mode: RecipientBrowseMode
+    ): List<PickerRow> {
+        val rows = mutableListOf<PickerRow>()
+        val seenJids = HashSet<String>()
+
+        WhatsAppSender.selfRecipient()?.let { self ->
+            seenJids.add(self.jid)
+            rows.add(PickerRow.Recipient(self, isSelf = true, label = "⭐ ${self.name}"))
+        }
+
+        WhatsAppSender.getPinnedRecipients().forEach { pinned ->
+            if (seenJids.add(pinned.jid)) {
+                val icon = if (pinned.isGroup) "★ 👥" else "★"
+                rows.add(PickerRow.Recipient(pinned, isSelf = false, label = "$icon ${pinned.name}"))
+            }
+        }
+
+        remoteRecipients.forEach { remote ->
+            if (seenJids.add(remote.jid)) {
+                val icon = if (remote.isGroup) "👥" else "💬"
+                rows.add(PickerRow.Recipient(remote, isSelf = false, label = "$icon ${remote.name}"))
+            }
+        }
+
+        if (mode != RecipientBrowseMode.CHATS) {
+            rows.add(PickerRow.Action(RecipientBrowseMode.CHATS, "← Volver a chats recientes"))
+        }
+        if (mode != RecipientBrowseMode.GROUPS) {
+            rows.add(PickerRow.Action(RecipientBrowseMode.GROUPS, "👥 Ver todos los grupos…"))
+        }
+        if (mode != RecipientBrowseMode.CONTACTS) {
+            rows.add(PickerRow.Action(RecipientBrowseMode.CONTACTS, "📇 Ver toda la agenda de contactos…"))
+        }
+        return rows
+    }
+
+    private fun showWhatsAppRecipientPicker(
+        assetId: String,
+        item: SliderItem,
+        initialRemote: List<WhatsAppRecipient>
+    ) {
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+        val padH = (20 * density).toInt()
+        val padV = (14 * density).toInt()
+
+        var currentRemote = initialRemote
+        var currentMode = RecipientBrowseMode.CHATS
+        val rows = buildWhatsAppPickerRows(currentRemote, currentMode).toMutableList()
+
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#1C1F26"))
+            setPadding(padH, padV, padH, padV)
+        }
+
+        val titleView = TextView(ctx).apply {
+            text = "Enviar por WhatsApp"
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            setPadding(0, 0, 0, (4 * density).toInt())
+        }
+        val subtitleView = TextView(ctx).apply {
+            text = "OK: enviar · Mantener OK: fijar / desfijar arriba"
+            setTextColor(Color.parseColor("#B0B7C3"))
+            textSize = 13f
+            setPadding(0, 0, 0, (10 * density).toInt())
+        }
+
+        val selectorDrawable = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_selected), ColorDrawable(Color.parseColor("#4D8AB4F8")))
+            addState(intArrayOf(android.R.attr.state_focused), ColorDrawable(Color.parseColor("#4D8AB4F8")))
+            addState(intArrayOf(android.R.attr.state_pressed), ColorDrawable(Color.parseColor("#668AB4F8")))
+            addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
+        }
+
+        val listView = ListView(ctx).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            divider = ColorDrawable(Color.parseColor("#2A2F3A"))
+            dividerHeight = 1
+            selector = selectorDrawable
+            setDrawSelectorOnTop(false)
+        }
+
+        val adapter = object : ArrayAdapter<PickerRow>(ctx, android.R.layout.simple_list_item_1, rows) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val tv = (super.getView(position, convertView, parent) as TextView)
+                val row = getItem(position)
+                tv.text = row?.label.orEmpty()
+                tv.setTextColor(
+                    when (row) {
+                        is PickerRow.Action -> Color.parseColor("#8AB4F8")
+                        else -> Color.WHITE
+                    }
+                )
+                tv.textSize = 16f
+                tv.setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+                return tv
+            }
+        }
+        listView.adapter = adapter
+
+        container.addView(titleView)
+        container.addView(subtitleView)
+        container.addView(
+            listView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (380 * density).toInt()
+            )
+        )
+
+        val dialog = AlertDialog.Builder(ctx)
+            .setView(container)
+            .create()
+
+        fun refreshRows() {
+            rows.clear()
+            rows.addAll(buildWhatsAppPickerRows(currentRemote, currentMode))
+            adapter.notifyDataSetChanged()
+        }
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            when (val row = rows.getOrNull(position)) {
+                is PickerRow.Recipient -> {
+                    dialog.dismiss()
+                    sendAssetToRecipient(assetId, item, row.recipient)
+                }
+                is PickerRow.Action -> {
+                    val targetMode = row.targetMode
+                    val loadingMsg = when (targetMode) {
+                        RecipientBrowseMode.CHATS -> "Cargando chats recientes…"
+                        RecipientBrowseMode.GROUPS -> "Cargando grupos de WhatsApp…"
+                        RecipientBrowseMode.CONTACTS -> "Cargando agenda de contactos…"
+                    }
+                    Toast.makeText(ctx, loadingMsg, Toast.LENGTH_SHORT).show()
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val res = try {
+                            when (targetMode) {
+                                RecipientBrowseMode.CHATS -> WhatsAppSender.fetchChats(50)
+                                RecipientBrowseMode.GROUPS -> WhatsAppSender.fetchGroups()
+                                RecipientBrowseMode.CONTACTS -> WhatsAppSender.fetchContacts()
+                            }
+                        } catch (e: Exception) {
+                            arrow.core.Either.Left(e.message ?: "Error de red")
+                        }
+                        withContext(Dispatchers.Main) {
+                            if (!isAdded || !dialog.isShowing) return@withContext
+                            res.fold(
+                                { err ->
+                                    Toast.makeText(ctx, "Error cargando lista: $err", Toast.LENGTH_SHORT).show()
+                                },
+                                { list ->
+                                    currentMode = targetMode
+                                    currentRemote = list
+                                    refreshRows()
+                                    listView.setSelection(0)
+                                }
+                            )
+                        }
+                    }
+                }
+                null -> Unit
+            }
+        }
+
+        listView.setOnItemLongClickListener { _, _, position, _ ->
+            val row = rows.getOrNull(position) as? PickerRow.Recipient ?: return@setOnItemLongClickListener false
+            if (row.isSelf) {
+                Toast.makeText(ctx, "Yo mismo siempre está fijado arriba", Toast.LENGTH_SHORT).show()
+                return@setOnItemLongClickListener true
+            }
+            val nowPinned = WhatsAppSender.togglePinnedRecipient(row.recipient)
+            Toast.makeText(
+                ctx,
+                if (nowPinned) "★ Fijado arriba: ${row.recipient.name}" else "Desfijado: ${row.recipient.name}",
+                Toast.LENGTH_SHORT
+            ).show()
+            refreshRows()
+            listView.setSelection(0)
+            true
+        }
+
+        dialog.show()
+        listView.post {
+            listView.requestFocus()
+            listView.setSelection(0)
+        }
+    }
+
+    private fun sendAssetToRecipient(assetId: String, item: SliderItem, recipient: WhatsAppRecipient) {
+        Toast.makeText(requireContext(), "📤 Enviando a ${recipient.name}…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = try {
+                WhatsAppSender.sendAsset(assetId, item, recipient.jid)
+            } catch (e: Exception) {
+                arrow.core.Either.Left(e.message ?: "Error de red")
+            }
+            withContext(Dispatchers.Main) {
+                if (!isAdded) return@withContext
+                result.fold(
+                    { error ->
+                        Toast.makeText(requireContext(), "Error WhatsApp: $error", Toast.LENGTH_LONG).show()
+                    },
+                    { _ ->
+                        Toast.makeText(requireContext(), "✅ Enviada a ${recipient.name}", Toast.LENGTH_SHORT).show()
+                    }
+                )
             }
         }
     }
@@ -252,7 +594,8 @@ class ImmichMediaSlider : MediaSliderFragment() {
                             findNavController().popBackStack()
                         }
 
-                        // Send fragment result to update other views
+                        // Notify global deleted cache + FragmentResult for other views
+                        keyEvents.notifyAssetDeleted(assetId)
                         setFragmentResult("asset_deleted", bundleOf("assetId" to assetId))
                     }
                 }

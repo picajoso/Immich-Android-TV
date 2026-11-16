@@ -1,10 +1,18 @@
 package nl.giejay.android.tv.immich.assets
 
 import android.os.Bundle
+import android.view.View
+import android.widget.Toast
 import androidx.fragment.app.setFragmentResultListener
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.VerticalGridPresenter
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nl.giejay.android.tv.immich.album.AlbumDetailsFragmentDirections
 import nl.giejay.android.tv.immich.api.model.Asset
 import nl.giejay.android.tv.immich.api.util.ApiUtil
@@ -78,15 +86,30 @@ abstract class GenericAssetFragment : VerticalCardGridFragment<Asset>() {
         // Listener para borrado de assets (cuando se borra desde el visor)
         setFragmentResultListener("asset_deleted") { _, bundle ->
             val assetId = bundle.getString("assetId")
-
             if (assetId != null) {
                 Timber.d("GenericAsset: Asset borrado $assetId")
+                FavoriteCache.deletedIds.add(assetId)
+                removeAssetEverywhere(assetId)
+            }
+        }
+    }
 
-                // 1. Eliminar de la vista
-                removeCardFromAdapter(assetId)
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
 
-                // 2. Eliminar de memoria
-                removeAssetFromMemory(assetId)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                keyEvents.deleteEventTrigger.collect {
+                    deleteFocusedAsset()
+                }
+            }
+        }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                keyEvents.assetDeleted.collect { assetId ->
+                    removeAssetEverywhere(assetId)
+                }
             }
         }
     }
@@ -94,9 +117,76 @@ abstract class GenericAssetFragment : VerticalCardGridFragment<Asset>() {
     override fun onResume() {
         super.onResume()
         
-        // Aplicar cache global al volver (crucial cuando el fragmento se recrea)
+        // Aplicar cache global al volver (crucial cuando el fragmento se recrea o vuelve del visor)
         Timber.d("GenericAsset: onResume - Aplicando cache global")
+        applyDeletedCacheToAdapter()
         applyGlobalCacheToAdapter()
+    }
+
+    private fun deleteFocusedAsset() {
+        val grid = gridView ?: return
+        if (!grid.hasFocus()) return
+        val pos = grid.selectedPosition
+        if (pos !in 0 until adapter.size()) return
+        val card = adapter.get(pos) as? Card ?: return
+        val assetId = card.id
+
+        Toast.makeText(requireContext(), "🗑️ Enviada a la papelera", Toast.LENGTH_SHORT).show()
+        ioScope.launch {
+            apiClient.moveToTrash(assetId).fold(
+                { error ->
+                    withContext(Dispatchers.Main) {
+                        if (isAdded) {
+                            Toast.makeText(requireContext(), "Error: $error", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                { _ ->
+                    withContext(Dispatchers.Main) {
+                        keyEvents.notifyAssetDeleted(assetId)
+                        if (isAdded) {
+                            removeAssetEverywhere(assetId)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    protected fun removeAssetEverywhere(assetId: String) {
+        val removed = removeCardFromAdapter(assetId)
+        removeAssetFromMemory(assetId)
+        if (removed && usePhotoTiles) {
+            refreshFocusedCardAfterRemoval()
+        }
+    }
+
+    private fun refreshFocusedCardAfterRemoval() {
+        view?.post {
+            if (!isAdded) return@post
+            val size = adapter.size()
+            if (size == 0) {
+                updateDatePill(null, null)
+            } else {
+                val pos = (gridView?.selectedPosition ?: currentSelectedIndex).coerceIn(0, size - 1)
+                currentSelectedIndex = pos
+                (adapter.get(pos) as? Card)?.let { onCardFocused(it, pos) }
+            }
+        }
+    }
+
+    private fun applyDeletedCacheToAdapter() {
+        if (FavoriteCache.deletedIds.isEmpty()) return
+        var anyRemoved = false
+        for (assetId in FavoriteCache.deletedIds.toList()) {
+            if (removeCardFromAdapter(assetId)) {
+                anyRemoved = true
+            }
+            removeAssetFromMemory(assetId)
+        }
+        if (anyRemoved && usePhotoTiles) {
+            refreshFocusedCardAfterRemoval()
+        }
     }
     
     /**
@@ -127,9 +217,10 @@ abstract class GenericAssetFragment : VerticalCardGridFragment<Asset>() {
      */
     protected fun updateAssetInMemory(assetId: String, isFavorite: Boolean) {
         val index = assets.indexOfFirst { it.id == assetId }
-        if (index != -1 && assets is MutableList) {
-            val updatedAsset = assets[index].copy(isFavorite = isFavorite)
-            (assets as MutableList)[index] = updatedAsset
+        if (index != -1) {
+            val mutable = assets.toMutableList()
+            mutable[index] = mutable[index].copy(isFavorite = isFavorite)
+            assets = mutable
             Timber.d("GenericAsset: Asset actualizado en memoria en índice $index")
         }
     }
@@ -137,34 +228,31 @@ abstract class GenericAssetFragment : VerticalCardGridFragment<Asset>() {
     /**
      * Elimina un Card del adaptador visual
      */
-    private fun removeCardFromAdapter(assetId: String) {
+    private fun removeCardFromAdapter(assetId: String): Boolean {
         if (adapter == null || adapter.size() == 0) {
-            Timber.d("GenericAsset: Adaptador no disponible para eliminar")
-            return
+            return false
         }
 
         val count = adapter.size()
         for (i in 0 until count) {
             val item = adapter.get(i)
             if (item is Card && item.id == assetId) {
-                (adapter as? ArrayObjectAdapter)?.remove(i)
+                (adapter as? ArrayObjectAdapter)?.removeItems(i, 1)
                 Timber.d("GenericAsset: Card eliminado del adaptador en posición $i")
-                return
+                return true
             }
         }
-
-        Timber.d("GenericAsset: Card $assetId no encontrado en adaptador")
+        return false
     }
 
     /**
      * Elimina un Asset de la memoria (lista de assets)
      */
     private fun removeAssetFromMemory(assetId: String) {
-        val index = assets.indexOfFirst { it.id == assetId }
-        if (index != -1 && assets is MutableList) {
-            (assets as MutableList).removeAt(index)
-            Timber.d("GenericAsset: Asset eliminado de memoria en índice $index")
+        if (assets.any { it.id == assetId }) {
+            assets = assets.filterNot { it.id == assetId }
         }
+        assetsStillToRender.removeAll { it.id == assetId }
     }
 
     /**
@@ -229,7 +317,10 @@ abstract class GenericAssetFragment : VerticalCardGridFragment<Asset>() {
     }
 
     override fun filterItems(items: List<Asset>): List<Asset> {
-        return items.filter { currentFilter ==  ContentType.ALL || it.type.lowercase() == currentFilter.toString().lowercase() }
+        return items.filter {
+            it.id !in FavoriteCache.deletedIds &&
+                (currentFilter == ContentType.ALL || it.type.lowercase() == currentFilter.toString().lowercase())
+        }
     }
 
     open fun getSortingKey(): EnumByTitlePref<PhotosOrder>{
@@ -295,6 +386,8 @@ abstract class GenericAssetFragment : VerticalCardGridFragment<Asset>() {
             setDataOnMain(moreAssets)
             moreAssets.toSliderItems(true, false)
         }
+
+        nl.giejay.android.tv.immich.slider.ImmichMediaSlider.pendingOpenedFromRandom = (this is RandomAssetsFragment)
 
         findNavController().navigate(
             AlbumDetailsFragmentDirections.actionToPhotoSlider(

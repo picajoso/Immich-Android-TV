@@ -37,6 +37,12 @@ module `mediaslider/` is Apache-2.0 (descends from Zeuskartik/MediaSliderView vi
   `DEVICES.local.md` (git-ignored).
   Screens: `adb -s <ip:port> exec-out screencap -p`. Keys: `adb shell input keyevent KEYCODE_DPAD_*`;
   text: `adb shell input text`.
+- **Virtual keyboards on all devices (including Fire TV and onn 4K Plus):** after
+  `adb shell input text`, do not press Enter (66) or the
+  centre/OK button (23) while a character key is selected: it inserts that extra character.
+  Finish with the virtual keyboard's acceptance button (e.g. "Siguiente"), navigating to it or
+  tapping its current on-screen bounds. It can advance directly to the next field. Verify the
+  final field values before submitting; avoid printing API keys in verification output.
 - Density 320 on a 1080p TV → **1 mockup px = 0.5 dp**.
 - Switch style without the UI: edit `ui_style` (`APPLE` | `GOOGLE_TV`) in the debug app's shared
   prefs with `run-as javipas.android.tv.immich.debug`, then restart the app. Locale:
@@ -114,9 +120,24 @@ Dates and month names come from the locale (`DateFormat.getBestDateTimePattern`)
 
 ## Other behaviour worth knowing
 - **Delete photo**: the remote's red button (`KEYCODE_PROG_RED`, 183) → `MainActivity` →
-  `KeyEventsViewModel.postDeleteEvent` → viewer moves the asset to the Immich trash. The button is
-  mapped with Key Mapper, whose constraint "App in foreground" must point to the installed id
-  (`javipas.android.tv.immich[.debug]`). Turn off "Repeat until released" there.
+  `KeyEventsViewModel.postDeleteEvent` (`SharedFlow`, no replay) → moves the focused asset in any
+  photo grid/row (`GenericAssetFragment`, `PhotoRowsFragment`) or the current asset in the viewer
+  (`ImmichMediaSlider`) to the Immich trash, and tracks deleted IDs in `FavoriteCache.deletedIds`.
+  The button is mapped with Key Mapper, whose constraint "App in foreground" must point to the
+  installed id (`javipas.android.tv.immich[.debug]`). Turn off "Repeat until released" there.
+- **Jump to date matrix from Random viewer**: when the viewer (`ImmichMediaSlider`) is opened from
+  `RandomAssetsFragment`, pressing `↑` (`KEYCODE_DPAD_UP`) while the info panel/video controls are
+  closed navigates to `TimelineFragment` (`R.id.photoGridFragment`) for that photo's `timeBucket`
+  with `focusAssetId` set so initial focus lands on the exact photo in its chronological month grid.
+- **Send to WhatsApp (GOWA)**: optional feature configured via git-ignored `local.properties`
+  (`gowa.url`, `gowa.phone`, and optional `gowa.user`, `gowa.password`, `gowa.deviceId` →
+  `BuildConfig.GOWA_*`). When unset, `WhatsAppSender.isConfigured()` is `false` and the button is
+  hidden. When configured, the viewer info panel (`↓`) enables **"Enviar a WhatsApp"** (`MediaSliderView`
+  `onSendWhatsAppRequested`), which opens a TV recipient picker (`ImmichMediaSlider` + `WhatsAppSender`)
+  showing `"Yo mismo"`, SharedPreferences-pinned recipients (`whatsapp_pinned_recipients`, long-press OK
+  to pin/unpin), recent chats (`/chats?limit=50`), and on-demand full lists of groups
+  (`/user/my/groups`) and contacts (`/user/my/contacts`). Selecting a recipient sends the preview JPEG
+  or playback MP4 to `/send/image` or `/send/video` with date/location/people caption.
 - Leanback gotchas met: `scale_frame` content is replaced on every page change (do not add views
   to it); `BrowseSupportFragment` shows its own title (kept empty); programmatic grids need explicit
   focus handling at their edges; a `HorizontalGridView` inside a vertical list needs a fixed height
@@ -124,5 +145,21 @@ Dates and month names come from the locale (`DateFormat.getBestDateTimePattern`)
 
 ## Repository hygiene
 Compiled APKs are not committed (`*.apk` ignored; publish as GitHub Releases). On GitHub both
-repos (app and viewer) were forks of giejay's; detaching the fork relationship needs a GitHub
-Support request ("Detach fork").
+repos (app and viewer) were forks of giejay's. The app's Android identity is already independent:
+release `applicationId` is `javipas.android.tv.immich` (debug adds `.debug`), while the Kotlin
+namespace remains `nl.giejay.android.tv.immich`. This package ID change does not require GitHub to
+approve or detach the repository.
+
+The GitHub repository `picajoso/Immich-Android-TV` is still marked as a fork of
+`giejay/Immich-Android-TV`. Making it independent on GitHub is a separate operation called
+detaching it from the fork network. There are child forks, so the self-service “Leave fork network”
+option is unavailable; GitHub documents support-assisted detachment or extraction for forks with
+children. Extraction would make this repository the root of a new network and move its child forks
+with it. Detachment leaves those child forks in the original network. Preservation of releases,
+stars, and other metadata should be confirmed with GitHub before requesting a change.
+
+A support request about extraction was submitted, but GitHub's virtual assistant closed it because
+the account only has self-service support resources (Community Discussions, Docs, Skills). No
+repository changes were made. If revisiting this, ask in GitHub Community about eligibility and
+data preservation first. Avoid deleting/recreating the repository unless willing to lose associated
+metadata and configurations.

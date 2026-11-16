@@ -10,11 +10,17 @@ object FavoriteCache {
      * Se usa para sincronizar cambios inmediatos entre pantallas
      */
     val overrides = mutableMapOf<String, Boolean>()
-    
+
+    /**
+     * IDs de assets enviados a la papelera durante la sesión
+     */
+    val deletedIds = mutableSetOf<String>()
+
     /**
      * Limpia el cache (útil al cerrar sesión o cambiar de usuario)
      */
     fun clear() {
         overrides.clear()
+        deletedIds.clear()
     }
 }

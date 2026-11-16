@@ -18,6 +18,7 @@ import nl.giejay.mediaslider.config.MediaSliderConfiguration
 
 /** Opens the viewer on [clickedId] with a fixed list of [assets] (no paging). */
 fun Fragment.openSliderFor(assets: List<Asset>, clickedId: String) {
+    nl.giejay.android.tv.immich.slider.ImmichMediaSlider.pendingOpenedFromRandom = false
     val sliderItems = assets.toSliderItems(keepOrder = true, mergePortrait = false)
     findNavController().navigate(
         AlbumDetailsFragmentDirections.actionToPhotoSlider(

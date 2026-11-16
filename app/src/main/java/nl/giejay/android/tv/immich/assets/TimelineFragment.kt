@@ -72,6 +72,26 @@ class TimelineFragment : GenericAssetFragment() {
             allPagesLoaded = true 
         }
         super.setData(assets)
+
+        val focusId = arguments?.getString("focusAssetId")
+        if (!focusId.isNullOrEmpty()) {
+            val index = (0 until adapter.size()).firstOrNull {
+                (adapter.get(it) as? nl.giejay.android.tv.immich.card.Card)?.id == focusId
+            }
+            if (index != null) {
+                arguments?.remove("focusAssetId")
+                currentSelectedIndex = index
+                jumpToPosition(index)
+                (adapter.get(index) as? nl.giejay.android.tv.immich.card.Card)?.let { onCardFocused(it, index) }
+                gridView?.post {
+                    if (isAdded) {
+                        jumpToPosition(index)
+                        gridView?.requestFocus()
+                        (adapter.get(index) as? nl.giejay.android.tv.immich.card.Card)?.let { onCardFocused(it, index) }
+                    }
+                }
+            }
+        }
     }
 
     private fun setupMonthButtons(root: View) {
@@ -148,6 +168,20 @@ class TimelineFragment : GenericAssetFragment() {
     override fun getFilterKey(): EnumByTitlePref<ContentType> = FILTER_CONTENT_TYPE
 
 
+    private fun adjacentBuckets(timeBucket: String): List<String> {
+        if (timeBucket.length < 7) return emptyList()
+        val year = timeBucket.substring(0, 4).toIntOrNull() ?: return emptyList()
+        val month = timeBucket.substring(5, 7).toIntOrNull() ?: return emptyList()
+        val prevYear = if (month == 1) year - 1 else year
+        val prevMonth = if (month == 1) 12 else month - 1
+        val nextYear = if (month == 12) year + 1 else year
+        val nextMonth = if (month == 12) 1 else month + 1
+        return listOf(
+            "%04d-%02d-01T00:00:00.000Z".format(Locale.US, prevYear, prevMonth),
+            "%04d-%02d-01T00:00:00.000Z".format(Locale.US, nextYear, nextMonth)
+        )
+    }
+
    override suspend fun loadItems(
         apiClient: ApiClient,
         page: Int,
@@ -160,6 +194,7 @@ class TimelineFragment : GenericAssetFragment() {
         // Leemos el argumento justo ahora, antes de decidir qué cargar.
         // Esto asegura que si venimos del selector, currentBucket tenga valor.
         val bucketFromArgs = arguments?.getString("timeBucket")
+        val focusAssetId = arguments?.getString("focusAssetId")
         if (bucketFromArgs != null) {
             // Si hay un argumento, forzamos que este sea el bucket actual
             currentBucket = Bucket(count = 0, timeBucket = bucketFromArgs)
@@ -182,8 +217,33 @@ class TimelineFragment : GenericAssetFragment() {
         }
 
         // Cargamos los assets del bucket actual (ya sea el de argumentos o el más reciente)
-        return currentBucket?.let { bucket ->
+        val initialResult = currentBucket?.let { bucket ->
             apiClient.getAssetsForBucket("", bucket.timeBucket, order)
         } ?: Either.Right(emptyList())
+
+        // Si buscamos enfocar un asset concreto y por diferencia horaria (UTC vs local en día 1 del mes)
+        // está en el mes contiguo, comprobamos los meses adyacentes automáticamente
+        if (!focusAssetId.isNullOrEmpty() && bucketFromArgs != null) {
+            val foundInInitial = (initialResult as? Either.Right)?.value?.any { it.id == focusAssetId } == true
+            if (!foundInInitial) {
+                for (adj in adjacentBuckets(bucketFromArgs)) {
+                    val adjResult = apiClient.getAssetsForBucket("", adj, order)
+                    if (adjResult is Either.Right && adjResult.value.any { it.id == focusAssetId }) {
+                        currentBucket = Bucket(count = 0, timeBucket = adj)
+                        withContext(Dispatchers.Main) {
+                            arguments?.putString("timeBucket", adj)
+                            view?.let { root ->
+                                root.findViewById<TextView>(R.id.grid_title)?.text = photoGridTitle
+                                root.findViewById<TextView>(R.id.grid_breadcrumb)?.text = photoGridBreadcrumb
+                                setupMonthButtons(root)
+                            }
+                        }
+                        return adjResult
+                    }
+                }
+            }
+        }
+
+        return initialResult
     }
 }

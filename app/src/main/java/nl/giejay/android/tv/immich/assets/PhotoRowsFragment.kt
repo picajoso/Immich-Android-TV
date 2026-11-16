@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.leanback.app.BrowseSupportFragment
 import androidx.leanback.widget.ArrayObjectAdapter
@@ -18,7 +19,10 @@ import androidx.leanback.widget.HorizontalGridView
 import androidx.leanback.widget.ItemBridgeAdapter
 import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.VerticalGridView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.bumptech.glide.Glide
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,9 +32,11 @@ import nl.giejay.android.tv.immich.api.model.Asset
 import nl.giejay.android.tv.immich.api.util.ApiUtil
 import nl.giejay.android.tv.immich.card.Card
 import nl.giejay.android.tv.immich.card.PhotoTilePresenter
+import nl.giejay.android.tv.immich.shared.cache.FavoriteCache
 import nl.giejay.android.tv.immich.shared.util.currentApiClient
 import nl.giejay.android.tv.immich.shared.util.openSliderFor
 import nl.giejay.android.tv.immich.shared.util.toCard
+import nl.giejay.android.tv.immich.shared.viewmodel.KeyEventsViewModel
 import nl.giejay.android.tv.immich.ui.PageKit
 import nl.giejay.android.tv.immich.ui.UiStyleProvider
 import nl.giejay.android.tv.immich.ui.UiTokens
@@ -39,7 +45,11 @@ import java.util.Calendar
 import java.util.Date
 
 /** One horizontal row of photos with a header line (e.g. one year). */
-data class PhotoRow(val title: CharSequence, val assets: List<Asset>)
+data class PhotoRow(
+    val title: CharSequence,
+    var assets: List<Asset>,
+    var cardsAdapter: ArrayObjectAdapter? = null
+)
 
 /**
  * Page made of one horizontal row of photos per group (year). Used by On this day and Seasonal.
@@ -58,6 +68,9 @@ abstract class PhotoRowsFragment : Fragment(), BrowseSupportFragment.MainFragmen
     private lateinit var rowsGrid: VerticalGridView
     private lateinit var emptyView: TextView
     private var allAssets: List<Asset> = emptyList()
+    private var currentRows: MutableList<PhotoRow> = mutableListOf()
+    private var rowsAdapter: ArrayObjectAdapter? = null
+    private lateinit var keyEvents: KeyEventsViewModel
 
     abstract val pageTitle: String
     protected open val showHero: Boolean get() = false
@@ -141,6 +154,24 @@ abstract class PhotoRowsFragment : Fragment(), BrowseSupportFragment.MainFragmen
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         mMainFragmentAdapter.fragmentHost?.showTitleView(false)
+        keyEvents = ViewModelProvider(requireActivity())[KeyEventsViewModel::class.java]
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                keyEvents.deleteEventTrigger.collect {
+                    deleteFocusedAsset()
+                }
+            }
+        }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                keyEvents.assetDeleted.collect { assetId ->
+                    removeAssetFromRows(assetId)
+                }
+            }
+        }
+
         subtitle()?.let {
             subtitleView.text = it
             subtitleView.visibility = View.VISIBLE
@@ -158,6 +189,77 @@ abstract class PhotoRowsFragment : Fragment(), BrowseSupportFragment.MainFragmen
         load()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (FavoriteCache.deletedIds.isNotEmpty()) {
+            for (assetId in FavoriteCache.deletedIds.toList()) {
+                removeAssetFromRows(assetId)
+            }
+        }
+    }
+
+    private fun deleteFocusedAsset() {
+        if (!::rowsGrid.isInitialized || !rowsGrid.hasFocus()) return
+        val focusedCard = rowsGrid.findFocus()?.tag as? Card ?: return
+        val assetId = focusedCard.id
+        val client = currentApiClient() ?: return
+
+        Toast.makeText(requireContext(), "🗑️ Enviada a la papelera", Toast.LENGTH_SHORT).show()
+        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
+            client.moveToTrash(assetId).fold(
+                { error ->
+                    withContext(Dispatchers.Main) {
+                        if (isAdded) {
+                            Toast.makeText(requireContext(), "Error: $error", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                { _ ->
+                    withContext(Dispatchers.Main) {
+                        keyEvents.notifyAssetDeleted(assetId)
+                        if (isAdded) {
+                            removeAssetFromRows(assetId)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    private fun removeAssetFromRows(assetId: String) {
+        if (allAssets.none { it.id == assetId }) return
+        allAssets = allAssets.filterNot { it.id == assetId }
+        val rAdapter = rowsAdapter ?: return
+        val rowsToRemove = mutableListOf<PhotoRow>()
+        for (row in currentRows) {
+            if (row.assets.any { it.id == assetId }) {
+                row.assets = row.assets.filterNot { it.id == assetId }
+                val cAdapter = row.cardsAdapter
+                if (cAdapter != null) {
+                    for (i in 0 until cAdapter.size()) {
+                        val item = cAdapter.get(i)
+                        if (item is Card && item.id == assetId) {
+                            cAdapter.removeItems(i, 1)
+                            break
+                        }
+                    }
+                }
+                if (row.assets.isEmpty()) {
+                    rowsToRemove.add(row)
+                }
+            }
+        }
+        for (emptyRow in rowsToRemove) {
+            currentRows.remove(emptyRow)
+            rAdapter.remove(emptyRow)
+        }
+        if (currentRows.isEmpty() && ::emptyView.isInitialized) {
+            emptyView.text = emptyText
+            emptyView.visibility = View.VISIBLE
+            heroBox.visibility = View.GONE
+        }
+    }
+
     private fun load() {
         val client = currentApiClient() ?: return
         viewLifecycleOwner.lifecycleScope.launch {
@@ -173,22 +275,28 @@ abstract class PhotoRowsFragment : Fragment(), BrowseSupportFragment.MainFragmen
     }
 
     private fun showRows(rows: List<PhotoRow>) {
-        if (rows.isEmpty()) {
+        val filteredRows = rows.mapNotNull { row ->
+            val valid = row.assets.filter { it.id !in FavoriteCache.deletedIds }
+            if (valid.isEmpty()) null else row.copy(assets = valid)
+        }
+        if (filteredRows.isEmpty()) {
             emptyView.text = emptyText
             emptyView.visibility = View.VISIBLE
             return
         }
         emptyView.visibility = View.GONE
-        allAssets = rows.flatMap { it.assets }
+        currentRows = filteredRows.toMutableList()
+        allAssets = currentRows.flatMap { it.assets }
         val ctx = requireContext()
         val presenter = PhotoRowPresenter(tokens, UiStyleProvider.dp(ctx, 112)) { card ->
             openSliderFor(allAssets, card.id)
         }
         val adapter = ArrayObjectAdapter(presenter)
-        adapter.addAll(0, rows)
+        adapter.addAll(0, currentRows)
+        rowsAdapter = adapter
         rowsGrid.adapter = ItemBridgeAdapter(adapter)
 
-        val heroAsset = rows.firstOrNull()?.assets?.firstOrNull()
+        val heroAsset = currentRows.firstOrNull()?.assets?.firstOrNull()
         val heroUrl = if (showHero) ApiUtil.getThumbnailUrl(heroAsset?.id, "preview") else null
         if (heroUrl != null) {
             heroBox.visibility = View.VISIBLE
@@ -258,10 +366,12 @@ private class PhotoRowPresenter(
         val tiles = PhotoTilePresenter(ctx, tokens)
         tiles.tileSizePx = tileSizePx
         val adapter = ArrayObjectAdapter(tiles)
+        row.cardsAdapter = adapter
         adapter.addAll(0, row.assets.map { it.toCard() })
         val bridge = ItemBridgeAdapter(adapter)
         bridge.setAdapterListener(object : ItemBridgeAdapter.AdapterListener() {
             override fun onBind(viewHolder: ItemBridgeAdapter.ViewHolder) {
+                viewHolder.itemView.tag = viewHolder.item
                 viewHolder.itemView.setOnClickListener {
                     (viewHolder.item as? Card)?.let { card -> onClicked(card) }
                 }

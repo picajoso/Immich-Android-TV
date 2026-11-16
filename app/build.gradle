@@ -35,6 +35,16 @@ android {
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         testOptions.unitTests.includeAndroidResources = true
+
+        def localProps = new Properties()
+        def localPropsFile = rootProject.file('local.properties')
+        if (localPropsFile.exists()) localPropsFile.withInputStream { localProps.load(it) }
+        def gowaProp = { String k -> "\"${(localProps.getProperty(k) ?: '').replace('\"', '\\\"')}\"" }
+        buildConfigField "String", "GOWA_URL", gowaProp('gowa.url')
+        buildConfigField "String", "GOWA_USER", gowaProp('gowa.user')
+        buildConfigField "String", "GOWA_PASSWORD", gowaProp('gowa.password')
+        buildConfigField "String", "GOWA_DEVICE_ID", gowaProp('gowa.deviceId')
+        buildConfigField "String", "GOWA_PHONE", gowaProp('gowa.phone')
     }
 
     signingConfigs {
