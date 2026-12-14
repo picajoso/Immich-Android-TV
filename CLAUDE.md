@@ -125,6 +125,22 @@ Dates and month names come from the locale (`DateFormat.getBestDateTimePattern`)
   (`ImmichMediaSlider`) to the Immich trash, and tracks deleted IDs in `FavoriteCache.deletedIds`.
   The button is mapped with Key Mapper, whose constraint "App in foreground" must point to the
   installed id (`javipas.android.tv.immich[.debug]`). Turn off "Repeat until released" there.
+  **If the button stops deleting** (seen on two onn. 4K Plus boxes, Google TV 14, Key Mapper 4.0.0-beta.04):
+  1. Check the app first: `adb shell input keyevent 183` with a photo on screen must move it to the trash.
+     If it does, the app is fine and the problem is the mapping.
+  2. Check the remote: `adb shell getevent -lt` while pressing. The onn remote's star button arrives as
+     `KEY_SPREADSHEET` (Linux 423), Android `KEYCODE_MACRO_1` (313), "Macro 1" in Key Mapper.
+  3. In Key Mapper, the key map must read: Trigger "Macro 1 (Any device)", Action "Input KEYCODE_PROG_RED"
+     (no repeat), Constraint "Immich TV is in foreground". Three causes found so far:
+     - Trigger bound to one specific "Onn-Remote Keyboard": with two HID remotes bonded, presses are
+       ignored. Gear on the trigger key > Device > "Any device".
+     - Constraint pointing at the wrong package: it was built by hand-editing an export, or from the
+       "Recently used constraints" chip, which keeps upstream's `nl.giejay.android.tv.immich`. It never
+       matches, silently. Delete it and add it again from Add constraint > App in foreground > Immich TV.
+     - Key Mapper's keyboard not selected (needed for "Input key"): `adb shell ime set
+       io.github.sds100.keymapper/.system.inputmethod.KeyMapperImeService`. A force-stop of Key Mapper
+       switches the keyboard back to Gboard.
+  `MAIN: PROG_RED button pressed` is logged only with Settings > "Modo depuración" on.
 - **Jump to date matrix from Random viewer**: when the viewer (`ImmichMediaSlider`) is opened from
   `RandomAssetsFragment`, pressing `↑` (`KEYCODE_DPAD_UP`) while the info panel/video controls are
   closed navigates to `TimelineFragment` (`R.id.photoGridFragment`) for that photo's `timeBucket`

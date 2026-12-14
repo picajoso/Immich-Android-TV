@@ -255,7 +255,11 @@ class TimelineOverviewFragment : Fragment(), BrowseSupportFragment.MainFragmentA
                 val id = res.getOrNull()?.id ?: return@launch
                 covers["${cell.year}-${cell.month}"] = id
                 coverStore["${cell.year}-${cell.month}"] = "$id:${cell.count}"
-                withContext(Dispatchers.IO) { SwrCache.writeMap("timeline_covers", coverStore) }
+                // Serialise a snapshot taken here on the main thread: the other covers' coroutines keep
+                // writing to coverStore while Gson iterates on the IO thread, which threw
+                // ConcurrentModificationException and closed the app when moving between years.
+                val snapshot = HashMap(coverStore)
+                withContext(Dispatchers.IO) { SwrCache.writeMap("timeline_covers", snapshot) }
                 cell.coverAssetId = id
                 if (selectedYear == year && this@TimelineOverviewFragment::monthAdapter.isInitialized) {
                     val idx = monthAdapter.indexOf(cell)

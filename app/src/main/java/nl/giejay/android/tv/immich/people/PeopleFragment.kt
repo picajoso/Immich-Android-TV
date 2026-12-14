@@ -150,7 +150,10 @@ class PeopleFragment : Fragment(), BrowseSupportFragment.MainFragmentAdapterProv
                     res.getOrNull()?.let {
                         counts[person.id] = it.assets
                         done(it.assets)
-                        withContext(Dispatchers.IO) { SwrCache.writeMap("person_counts", counts.mapKeys { e -> e.key.toString() }.mapValues { e -> e.value.toString() }) }
+                        // copy on the main thread: other cards' coroutines keep adding to counts (same race
+                        // as the timeline covers, ConcurrentModificationException)
+                        val snapshot = counts.entries.associate { e -> e.key.toString() to e.value.toString() }
+                        withContext(Dispatchers.IO) { SwrCache.writeMap("person_counts", snapshot) }
                     }
                 }
             }
