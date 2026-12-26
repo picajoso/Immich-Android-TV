@@ -108,6 +108,10 @@ title sizes…), fonts (`UiFonts`: Inter / Outfit as downloadable fonts, sans-se
   sent as UTC with `Z` (`ApiClient.dateTimeFormatter`). `/timeline/bucket` is columnar; its
   `fileCreatedAt` (UTC) feeds the date pill of month views.
 - Number formatting always groups thousands (`ui/UiFormat`).
+- Some videos show a black tile: the server has no thumbnail for them (404 on `/assets/{id}/thumbnail`).
+  That is an Immich-side problem (regenerate the missing thumbnails there), not an app bug.
+- Hidden assets: `POST /search/metadata` with `visibility: "hidden"` lists them. On the test server
+  they were all motion-photo videos, last changed on the same day, i.e. an Immich-side process.
 
 ## Languages
 Follows the Android TV language; English (default) and Spanish. UI text is written in English in
@@ -145,6 +149,10 @@ Dates and month names come from the locale (`DateFormat.getBestDateTimePattern`)
   `RandomAssetsFragment`, pressing `↑` (`KEYCODE_DPAD_UP`) while the info panel/video controls are
   closed navigates to `TimelineFragment` (`R.id.photoGridFragment`) for that photo's `timeBucket`
   with `focusAssetId` set so initial focus lands on the exact photo in its chronological month grid.
+  **Motion/live photos:** Immich hides the video part of a Pixel motion photo (`*.MP.mp4`,
+  `visibility: hidden`) so the still photo shows once. A hidden video is not in the timeline, so a
+  video from Random jumps to its still instead: `ApiClient.stillOfLiveVideo` finds the image whose
+  `livePhotoVideoId` is the video, taken within a minute of it (`Asset.livePhotoVideoId`).
 - **Send to WhatsApp (GOWA)**: optional feature configured via git-ignored `local.properties`
   (`gowa.url`, `gowa.phone`, and optional `gowa.user`, `gowa.password`, `gowa.deviceId` →
   `BuildConfig.GOWA_*`). When unset, `WhatsAppSender.isConfigured()` is `false` and the button is
@@ -159,7 +167,21 @@ Dates and month names come from the locale (`DateFormat.getBestDateTimePattern`)
   focus handling at their edges; a `HorizontalGridView` inside a vertical list needs a fixed height
   and `setNumRows(1)`.
 
+## Face recognition and smart search (machine learning)
+- The server runs the ML jobs (faces, CLIP smart search, OCR) through a separate service on port 3003.
+  Its `machineLearning.urls` setting accepts a list: the first reachable one is used and the next
+  one is the fallback, so a GPU machine can be listed first and the NAS CPU second.
+- Optional GPU set-up: run the `immich-machine-learning:<server version>-cuda` image on a PC with an
+  NVIDIA card (Docker with the NVIDIA container toolkit, or Docker Desktop + WSL2 on Windows), open
+  port 3003 on the LAN only. Check the container logs for the CUDA execution provider, otherwise it
+  silently runs on CPU; very new GPUs (Blackwell) may need a newer CUDA build.
+- The PC must be on to be used; when it is off the server falls back without failing jobs.
+- Worth it mainly to reprocess a large library (e.g. changing the face model); for new photos the
+  CPU fallback is enough. Addresses of the server and the PC belong in `DEVICES.local.md`.
+
 ## Repository hygiene
+Version: `app/build.gradle` (`versionName`, currently 4.0.1). Release APK name comes from
+`ImmichTV-<version>.apk`; publish it as a GitHub Release (v4.0 published with the APK).
 Compiled APKs are not committed (`*.apk` ignored; publish as GitHub Releases). On GitHub both
 repos (app and viewer) were forks of giejay's. The app's Android identity is already independent:
 release `applicationId` is `javipas.android.tv.immich` (debug adds `.debug`), while the Kotlin
