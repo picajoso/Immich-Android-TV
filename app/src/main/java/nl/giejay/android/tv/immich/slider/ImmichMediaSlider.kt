@@ -232,13 +232,25 @@ class ImmichMediaSlider : MediaSliderFragment() {
         val timeBucket = "%04d-%02d-01T00:00:00.000Z".format(java.util.Locale.US, year, month)
 
         Timber.d("VISOR: Jumping to date matrix for asset $assetId -> bucket $timeBucket")
-        findNavController().navigate(
-            nl.giejay.android.tv.immich.R.id.photoGridFragment,
-            bundleOf(
-                "timeBucket" to timeBucket,
-                "focusAssetId" to assetId
+        val navigateTo = { focusId: String ->
+            findNavController().navigate(
+                nl.giejay.android.tv.immich.R.id.photoGridFragment,
+                bundleOf(
+                    "timeBucket" to timeBucket,
+                    "focusAssetId" to focusId
+                )
             )
-        )
+        }
+        val client = nl.giejay.android.tv.immich.shared.util.currentApiClient()
+        if (currentHolder.mainItem.type != nl.giejay.mediaslider.model.SliderItemType.VIDEO || client == null) {
+            navigateTo(assetId)
+            return
+        }
+        // A video that is the motion part of a photo is hidden in the timeline: focus its photo instead
+        lifecycleScope.launch {
+            val still = withContext(Dispatchers.IO) { client.stillOfLiveVideo(assetId, dateMillis) }
+            navigateTo(still?.id ?: assetId)
+        }
     }
 
     private fun toggleFavoriteCurrentItem(view: MediaSliderView) {

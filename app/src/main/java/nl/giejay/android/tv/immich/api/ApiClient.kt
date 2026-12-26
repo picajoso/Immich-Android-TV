@@ -80,6 +80,19 @@ class ApiClient(private val config: ApiClientConfig) {
         return executeAPICall(200) { service.personStatistics(personId) }
     }
 
+    /**
+     * The still photo whose live/motion video is [videoId], taken within a minute of [takenMillis].
+     * Immich hides the video part of a Pixel motion photo, so the photo is the one visible in the
+     * timeline; null when there is none.
+     */
+    suspend fun stillOfLiveVideo(videoId: String, takenMillis: Long): Asset? {
+        val zone = java.time.ZoneOffset.UTC
+        val taken = java.time.Instant.ofEpochMilli(takenMillis).atZone(zone).toLocalDateTime()
+        return listAssets(1, 20, false, "asc", fromDate = taken.minusMinutes(1), endDate = taken.plusMinutes(1),
+            contentType = ContentType.IMAGE)
+            .getOrNull()?.firstOrNull { it.livePhotoVideoId == videoId }
+    }
+
     /** The signed-in user (name shown in the Google TV drawer). */
     suspend fun currentUser(): Either<String, nl.giejay.android.tv.immich.api.model.UserMe> {
         return executeAPICall(200) { service.currentUser() }

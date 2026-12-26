@@ -40,5 +40,7 @@ data class Asset(
     val tags: List<Tag>?,
     val originalPath: String?,
     val originalFileName: String?,
-    val isFavorite: Boolean = false // <--- ¡ESTE ERA EL CAMPO QUE FALTABA!
+    val isFavorite: Boolean = false, // <--- ¡ESTE ERA EL CAMPO QUE FALTABA!
+    /** Motion/live photos: the video part of a still photo (the video itself is usually hidden) */
+    val livePhotoVideoId: String? = null
 )
